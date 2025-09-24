@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Skill Gap Analyzer — Smart Chatbot</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+<div class="container">
+  <header class="header">
+    <h1>Skill Gap Analyzer</h1>
+    <p class="subtitle">Discover the skills you need, get learning plans and course suggestions from an AI coach.</p>
+  </header>
+
+  <main class="main-grid">
+    <section class="card analyzer">
+      <h2>Analyze Skills</h2>
+      <label class="label">Choose Role</label>
+      <select id="roleSelect" class="select">
+        <!-- options filled by server rendering -->
+      </select>
+      <label class="label">Known Skills (comma separated)</label>
+      <input id="skillsInput" class="input" placeholder="e.g., Python, SQL, React" />
+      <div class="actions">
+        <button class="btn primary" id="analyzeBtn">Analyze</button>
+        <button class="btn" id="previewBtn">Preview Report</button>
+        <button class="btn secondary" id="downloadBtn">Download Report</button>
+      </div>
+
+      <div class="chart-wrap">
+        <canvas id="skillChart" width="300" height="200"></canvas>
+      </div>
+
+      <div id="previewArea" class="preview hidden">
+        <h3>Report Preview</h3>
+        <table id="previewTable" class="preview-table">
+          <thead><tr><th>Role</th><th>Known Skill</th><th>Unknown Skill</th><th>Date</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card chatbot">
+      <h2>AI Coach</h2>
+      <div id="chatWindow" class="chat-window">
+        <div id="chatMessages" class="messages"></div>
+        <div id="typingIndicator" class="typing hidden">AI is typing<span class="dot">.</span><span class="dot">.</span><span class="dot">.</span></div>
+      </div>
+      <div class="chat-controls">
+        <input id="chatInput" class="input" placeholder="Ask the AI coach for study plans or course suggestions..." />
+        <button class="btn primary" id="sendBtn">Send</button>
+      </div>
+      <div class="note">Tip: Click <em>Analyze</em> first so the AI knows your missing skills.</div>
+    </section>
+  </main>
+
+  <footer class="footer">Made for presentation • Customize the roles in <code>app.py</code></footer>
+</div>
+
+<script>
+// Insert server-rendered roles into select (server will render options)
+const roles = {{ roles | tojson | safe }};
+const roleSelect = document.getElementById('roleSelect');
+roles.forEach(r => {
+  const opt = document.createElement('option');
+  opt.value = r;
+  opt.textContent = r;
+  roleSelect.appendChild(opt);
+});
+
+let latestData = null;
+let chart = null;
+
+function setSpinner(visible) {
+  const ind = document.getElementById('typingIndicator');
+  if (visible) ind.classList.remove('hidden'); else ind.classList.add('hidden');
+}
+
+// Analyze
+document.getElementById('analyzeBtn').addEventListener('click', () => {
+  const skills = document.getElementById('skillsInput').value.split(',').map(s => s.trim()).filter(s => s);
+  const role = roleSelect.value;
+  fetch('/analyze', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({known_skills: skills, role: role})
+  }).then(r => r.json()).then(data => {
+    latestData = data;
+    renderChart(data.known_skills.length, data.unknown_skills.length);
+    document.getElementById('previewArea').classList.add('hidden');
+  });
+});
+
+// Preview
+document.getElementById('previewBtn').addEventListener('click', () => {
+  if (!latestData) { alert('Analyze skills first!'); return; }
+  const role = latestData.role;
+  const known = latestData.known_skills;
+  const unknown = latestData.unknown_skills;
+  const date = new Date().toLocaleString();
+  const tbody = document.querySelector('#previewTable tbody');
+  tbody.innerHTML = '';
+  const maxLen = Math.max(known.length, unknown.length);
+  for (let i=0;i<maxLen;i++) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${role}</td><td>${known[i]||''}</td><td>${unknown[i]||''}</td><td>${date}</td>`;
+    tbody.appendChild(tr);
+  }
+  document.getElementById('previewArea').classList.remove('hidden');
+});
+
+// Download
+document.getElementById('downloadBtn').addEventListener('click', () => {
+  if (!latestData) { alert('Analyze skills first!'); return; }
+  fetch('/download', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(latestData)
+  }).then(r => r.blob()).then(blob => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'skill_gap_report.xlsx';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  });
+});
+
+// Chat send
+document.getElementById('sendBtn').addEventListener('click', sendChat);
+document.getElementById('chatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendChat(); });
+
+function appendMessage(who, text) {
+  const container = document.getElementById('chatMessages');
+  const bubble = document.createElement('div');
+  bubble.className = who === 'user' ? 'bubble user' : 'bubble bot';
+  bubble.innerHTML = text.replace(/\n/g,'<br/>');
+  container.appendChild(bubble);
+  container.scrollTop = container.scrollHeight;
+}
+
+function sendChat() {
+  const msg = document.getElementById('chatInput').value.trim();
+  if (!msg) return;
+  appendMessage('user', msg);
+  document.getElementById('chatInput').value = '';
+  setSpinner(true);
+
+  const unknown_skills = latestData ? latestData.unknown_skills : [];
+  fetch('/chat', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({message: msg, unknown_skills: unknown_skills})
+  }).then(r => r.json()).then(data => {
+    setSpinner(false);
+    appendMessage('bot', data.reply);
+  }).catch(err => {
+    setSpinner(false);
+    appendMessage('bot', 'Error: ' + err.message);
+  });
+}
+
+function renderChart(known, unknown) {
+  const ctx = document.getElementById('skillChart').getContext('2d');
+  if (chart) chart.destroy();
+  chart = new Chart(ctx, {
+    type: 'doughnut',
+    data: {
+      labels: ['Known', 'Unknown'],
+      datasets: [{
+        data: [known, unknown],
+        backgroundColor: ['#6EE7B7', '#FF7A7A'],
+        hoverOffset: 8
+      }]
+    },
+    options: {
+      animation: { animateRotate: true, duration: 800 },
+      plugins: { legend: { position: 'bottom' } }
+    }
+  });
+}
+</script>
+</body>
+</html>
